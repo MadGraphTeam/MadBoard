@@ -1,5 +1,6 @@
 """API routes for MadBoard backend."""
 
+import gzip
 import json
 import os
 import queue as _queue
@@ -539,9 +540,23 @@ def get_scans(process_name):
     return {"scans": scans}, 200
 
 
+# MadGraph7 compresses the drawings since high multiplicities have thousands
+# of diagrams per subprocess; outputs made before that hold plain json
+DIAGRAMS_FILES = ("diagrams.json.gz", "diagrams.json")
+
+
+def find_diagrams_file(subprocess_dir):
+    """Path of the diagrams of a subprocess directory, or None."""
+    for name in DIAGRAMS_FILES:
+        path = os.path.join(subprocess_dir, name)
+        if os.path.isfile(path):
+            return path
+    return None
+
+
 @api_bp.route("/processes/<process_name>/subprocesses", methods=["GET"])
 def get_subprocesses(process_name):
-    """List subprocesses that have diagrams.json."""
+    """List subprocesses that have diagrams."""
     process_dir = os.path.join(".", process_name)
     if not os.path.isdir(process_dir):
         return {"error": "Process not found"}, 404
@@ -550,7 +565,7 @@ def get_subprocesses(process_name):
         return {"subprocesses": []}, 200
     names = []
     for entry in sorted(os.scandir(subprocesses_dir), key=lambda e: e.name):
-        if entry.is_dir() and os.path.isfile(os.path.join(entry.path, "diagrams.json")):
+        if entry.is_dir() and find_diagrams_file(entry.path):
             names.append(entry.name)
     return {"subprocesses": names}, 200
 
@@ -559,15 +574,16 @@ def get_subprocesses(process_name):
     "/processes/<process_name>/subprocesses/<subproc_name>/diagrams", methods=["GET"]
 )
 def get_subprocess_diagrams(process_name, subproc_name):
-    """Return diagrams.json for a subprocess."""
+    """Return the diagrams of a subprocess."""
     process_dir = os.path.join(".", process_name)
     if not os.path.isdir(process_dir):
         return {"error": "Process not found"}, 404
-    diagrams_path = os.path.join(
-        process_dir, "SubProcesses", subproc_name, "diagrams.json"
+    diagrams_path = find_diagrams_file(
+        os.path.join(process_dir, "SubProcesses", subproc_name)
     )
-    if not os.path.isfile(diagrams_path):
+    if diagrams_path is None:
         return {"error": "diagrams.json not found"}, 404
-    with open(diagrams_path, "r") as f:
+    opener = gzip.open if diagrams_path.endswith(".gz") else open
+    with opener(diagrams_path, "rt") as f:
         diagrams = json.load(f)
     return {"diagrams": diagrams}, 200
