@@ -31,6 +31,7 @@ import DiagramsTab from "./components/DiagramsTab";
 import TaskOutputModal from "./components/TaskOutputModal";
 import { errorMessage, useNotify } from "./components/Notifications";
 import { hasHistogramData } from "./utils/formatting";
+import { hasDjrFiles } from "./components/DjrTab";
 
 // Tabs are addressed by name: which tabs exist depends on the selected
 // process and run, so a positional index would silently point at a different
@@ -40,6 +41,7 @@ const TAB_LABELS = {
   run: "Run",
   cards: "Cards",
   histograms: "Histograms",
+  djrs: "DJRs",
   madnis: "MadNIS",
   scans: "Scans",
   diagrams: "Diagrams",
@@ -81,6 +83,11 @@ function App({ isDarkMode, onThemeToggle }) {
 
   const hasScansAvailable = scans.length > 0;
 
+  const hasDjrsAvailable = useMemo(
+    () => Object.values(runsData).some(hasDjrFiles),
+    [runsData],
+  );
+
   const hasDiagramsAvailable = subprocesses.length > 0;
 
   const availableTabs = useMemo(() => {
@@ -88,6 +95,7 @@ function App({ isDarkMode, onThemeToggle }) {
     if (selectedRun) tabs.push("run");
     tabs.push("cards");
     if (hasPlotsAvailable) tabs.push("histograms");
+    if (hasDjrsAvailable) tabs.push("djrs");
     if (hasMadnisAvailable) tabs.push("madnis");
     if (hasScansAvailable) tabs.push("scans");
     if (hasDiagramsAvailable) tabs.push("diagrams");
@@ -95,6 +103,7 @@ function App({ isDarkMode, onThemeToggle }) {
   }, [
     selectedRun,
     hasPlotsAvailable,
+    hasDjrsAvailable,
     hasMadnisAvailable,
     hasScansAvailable,
     hasDiagramsAvailable,

@@ -4,6 +4,7 @@ import gzip
 import json
 import os
 import queue as _queue
+import re
 import shutil
 import subprocess as _subprocess
 import threading as _threading
@@ -570,6 +571,112 @@ def download_run_file(process_name, run_name, filename):
     if not os.path.isfile(file_path):
         return {"error": "File not found"}, 404
     return send_file(os.path.abspath(file_path), as_attachment=True)
+
+
+# The differential jet rates of a merged sample, which MadGraph writes after
+# the Pythia8 shower as <tag>_djrs.dat in the HwU text format
+DJR_SUFFIX = "_djrs.dat"
+
+# The bands an HwU file may carry next to the central value, as the columns
+# holding their lower and upper edge
+HWU_BANDS = {
+    "scale": ("delta_mu_min", "delta_mu_max"),
+    "pdf": ("delta_pdf_min", "delta_pdf_max"),
+    "merging": ("delta_merging_min", "delta_merging_max"),
+}
+
+HWU_HISTOGRAM_START = re.compile(r'^<histogram>\s+\d+\s+"([^"]*)"')
+HWU_HISTOGRAM_END = re.compile(r"^<\\histogram>")
+
+
+def parse_hwu(path):
+    """The histograms of an HwU file: per histogram its name, the jet sample
+    it belongs to (None for a histogram of the whole sample) and per bin its
+    edges, central value, statistical error and the bands it carries."""
+    labels = []
+    histograms = []
+    current = None
+    with open(path, "r") as f:
+        for line in f:
+            line = line.strip()
+            if line.startswith("##&"):
+                labels = [
+                    label.replace("@aux", "").strip() for label in line[3:].split("&")
+                ]
+                continue
+            start = HWU_HISTOGRAM_START.match(line)
+            if start:
+                parts = [part.strip() for part in start.group(1).split("|")]
+                jet_sample = None
+                for part in parts[1:]:
+                    if part.startswith("JETSAMPLE@"):
+                        jet_sample = int(part[len("JETSAMPLE@") :])
+                # -1 is how HwU marks the whole sample
+                if jet_sample is not None and jet_sample < 0:
+                    jet_sample = None
+                current = {"name": parts[0], "jet_sample": jet_sample, "rows": []}
+                continue
+            if current is None:
+                continue
+            if HWU_HISTOGRAM_END.match(line):
+                histograms.append(hwu_histogram(current, labels))
+                current = None
+            elif line:
+                current["rows"].append([float(value) for value in line.split()])
+    return histograms
+
+
+def hwu_histogram(histogram, labels):
+    """One parsed HwU histogram, its rows turned into columns by label."""
+
+    def column(label, default=None):
+        if label not in labels:
+            return default
+        index = labels.index(label)
+        return [row[index] if index < len(row) else 0.0 for row in histogram["rows"]]
+
+    rows = histogram["rows"]
+    result = {
+        "name": histogram["name"],
+        "jet_sample": histogram["jet_sample"],
+        "xmin": column("xmin", [row[0] for row in rows]),
+        "xmax": column("xmax", [row[1] for row in rows]),
+        "values": column("central value", [row[2] for row in rows]),
+        "errors": column("dy", [row[3] if len(row) > 3 else 0.0 for row in rows]),
+        "bands": {},
+    }
+    for band, (low, high) in HWU_BANDS.items():
+        if low in labels and high in labels:
+            result["bands"][band] = {"min": column(low), "max": column(high)}
+    return result
+
+
+@api_bp.route("/processes/<process_name>/runs/<run_name>/djrs", methods=["GET"])
+def get_run_djrs(process_name, run_name):
+    """The differential jet rates of a run, one entry per shower tag."""
+    process_dir = os.path.join(".", process_name)
+    if not os.path.isdir(process_dir):
+        return {"error": "Process not found"}, 404
+    run_dir = os.path.join(process_dir, "Events", run_name)
+    if not os.path.isdir(run_dir):
+        return {"error": "Run not found"}, 404
+    djrs = []
+    for entry in sorted(os.scandir(run_dir), key=lambda e: e.name):
+        if not entry.is_file() or not entry.name.endswith(DJR_SUFFIX):
+            continue
+        try:
+            histograms = parse_hwu(entry.path)
+        except (OSError, ValueError, IndexError):
+            continue
+        if histograms:
+            djrs.append(
+                {
+                    "tag": entry.name[: -len(DJR_SUFFIX)],
+                    "file": entry.name,
+                    "histograms": histograms,
+                }
+            )
+    return {"djrs": djrs}, 200
 
 
 @api_bp.route("/processes/<process_name>/scans", methods=["GET"])

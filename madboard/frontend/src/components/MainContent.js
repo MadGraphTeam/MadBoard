@@ -7,6 +7,7 @@ import CardsTab from "./CardsTab";
 import PlotsTab from "./PlotsTab";
 import MadNisTab from "./MadNisTab";
 import ScansTab from "./ScansTab";
+import DjrTab, { hasDjrFiles } from "./DjrTab";
 import { hasHistogramData } from "../utils/formatting";
 
 function MainContent({
@@ -84,6 +85,13 @@ function MainContent({
       )}
       {hasPlotsAvailable && selectedTab === "histograms" && (
         <PlotsTab selectedRun={selectedRun} runsData={runsData} />
+      )}
+      {selectedTab === "djrs" && Object.values(runsData).some(hasDjrFiles) && (
+        <DjrTab
+          selectedProcess={selectedProcess}
+          selectedRun={selectedRun}
+          runsData={runsData}
+        />
       )}
       {hasMadnisAvailable && selectedTab === "madnis" && (
         <MadNisTab selectedRun={selectedRun} runsData={runsData} />
