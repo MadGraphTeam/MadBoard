@@ -1,5 +1,6 @@
-import React, { useMemo } from "react";
+import React, { useMemo, useState } from "react";
 import {
+  Alert,
   Box,
   Card,
   CardContent,
@@ -143,6 +144,100 @@ function SummaryItem({ label, value }) {
   );
 }
 
+/**
+ * Progress and health of a group of channels: the unweighted events against
+ * their target, the optimization iterations and how many of the last ones
+ * brought no improvement, and the events a weighting step had to drop
+ */
+function channelHealth(channels) {
+  const sum = (key) =>
+    channels.reduce((total, channel) => total + (channel[key] || 0), 0);
+  const target = sum("count_target");
+  return {
+    progress: target > 0 ? Math.min(sum("count_unweighted") / target, 1) : null,
+    done: channels.every((channel) => channel.done),
+    iterations: Math.max(...channels.map((channel) => channel.iterations || 0)),
+    stalledIterations: Math.max(
+      ...channels.map((channel) => channel.iters_without_improvement || 0),
+    ),
+    invalidWeights: sum("count_invalid_step_values"),
+  };
+}
+
+/** A small progress bar for a table cell */
+function ProgressCell({ value, done }) {
+  if (value === null || value === undefined) return "—";
+  return (
+    <Stack
+      direction="row"
+      alignItems="center"
+      spacing={1}
+      sx={{ height: "100%" }}
+    >
+      <LinearProgress
+        variant="determinate"
+        value={value * 100}
+        color={done ? "success" : "primary"}
+        sx={{ flex: 1, height: 6, borderRadius: 3 }}
+      />
+      <Typography variant="body2" sx={{ minWidth: 40, textAlign: "right" }}>
+        {Math.round(value * 100)}%
+      </Typography>
+    </Stack>
+  );
+}
+
+const HEALTH_COLUMNS = [
+  {
+    field: "progress",
+    headerName: "Progress",
+    description: "Unweighted events against their target",
+    flex: 1,
+    minWidth: 130,
+    type: "number",
+    renderCell: (params) => (
+      <ProgressCell value={params.value} done={params.row.done} />
+    ),
+  },
+  {
+    field: "iterations",
+    headerName: "Iterations",
+    description:
+      "Optimization iterations, and in brackets how many of the last ones brought no improvement",
+    flex: 0.6,
+    minWidth: 90,
+    type: "number",
+    renderCell: (params) =>
+      params.row.stalledIterations > 0 ? (
+        <span>
+          {params.value}{" "}
+          <Typography variant="body2" color="text.secondary" component="span">
+            ({params.row.stalledIterations})
+          </Typography>
+        </span>
+      ) : (
+        String(params.value)
+      ),
+  },
+  {
+    field: "invalidWeights",
+    headerName: "Invalid weights",
+    description:
+      "Events set to weight 0 because a weighting step gave no finite matrix element ratio",
+    flex: 0.6,
+    minWidth: 90,
+    type: "number",
+    renderCell: (params) =>
+      params.value > 0 ? (
+        <Typography variant="body2" color="warning.main" component="span">
+          {formatSIPrefix(params.value)}
+        </Typography>
+      ) : (
+        "0"
+      ),
+  },
+];
+
 function RunTab({ selectedProcess, selectedRun, runsData }) {
   const { subprocessesRows, channelsRows } = useMemo(() => {
     if (!runsData[selectedRun]) {
@@ -196,6 +291,7 @@ function RunTab({ selectedProcess, selectedRun, runsData }) {
         );
         const relStdDev =
           (errorValue / meanValue) * Math.sqrt(countBeforeCutsOpt);
+        const health = channelHealth(channelList);
 
         return {
           id: index,
@@ -213,6 +309,7 @@ function RunTab({ selectedProcess, selectedRun, runsData }) {
             countUnweighted,
             countAfterCutsOpt,
           ),
+          ...health,
         };
       },
     );
@@ -235,6 +332,7 @@ function RunTab({ selectedProcess, selectedRun, runsData }) {
         channel.count_unweighted || 0,
         channel.count_after_cuts_opt || 0,
       ),
+      ...channelHealth([channel]),
     }));
 
     return { subprocessesRows: subprocessRows, channelsRows: channelRows };
@@ -267,6 +365,12 @@ function RunTab({ selectedProcess, selectedRun, runsData }) {
           ? formatRSD(process.rel_std_dev)
           : "—",
       runTime: wallTime > 0 ? formatDuration(wallTime) : null,
+      countUnweighted: process.count_unweighted,
+      countTarget: process.count_target,
+      invalidWeights: (data.channels || []).reduce(
+        (total, channel) => total + (channel.count_invalid_step_values || 0),
+        0,
+      ),
       seeds:
         data.seed == null
           ? []
@@ -332,6 +436,27 @@ function RunTab({ selectedProcess, selectedRun, runsData }) {
       sortable: true,
     },
   ];
+
+  // what the health columns show only exists in newer MadGraph7 outputs, and
+  // the target only once the survey has set it
+  const { hasProgress, hasInvalidWeights } = useMemo(() => {
+    const channels = runsData[selectedRun]?.channels || [];
+    return {
+      hasProgress: channels.some((channel) => channel.count_target > 0),
+      hasInvalidWeights: channels.some(
+        (channel) => channel.count_invalid_step_values > 0,
+      ),
+    };
+  }, [selectedRun, runsData]);
+  // columns the user showed or hid in the column menu keep that choice
+  const [visibilityOverrides, setVisibilityOverrides] = useState({});
+  const columnVisibility = {
+    ...HIDDEN_COLUMNS,
+    progress: hasProgress,
+    invalidWeights: hasInvalidWeights,
+    ...visibilityOverrides,
+  };
+  subprocessesColumns.push(...HEALTH_COLUMNS);
 
   const channelsColumns = [
     {
@@ -403,6 +528,25 @@ function RunTab({ selectedProcess, selectedRun, runsData }) {
               </Tooltip>
             )}
           </Box>
+          {summary.status !== "done" && summary.countTarget > 0 && (
+            <Box sx={{ mt: 2 }}>
+              <ProgressRow
+                label="Unweighted events"
+                value={summary.countUnweighted || 0}
+                total={summary.countTarget}
+                detail={`${formatSIPrefix(
+                  summary.countUnweighted || 0,
+                )} / ${formatSIPrefix(summary.countTarget)}`}
+              />
+            </Box>
+          )}
+          {summary.invalidWeights > 0 && (
+            <Alert severity="warning" sx={{ mt: 2 }}>
+              {formatSIPrefix(summary.invalidWeights)} events were given the
+              weight 0 because a weighting step had no finite matrix element
+              ratio
+            </Alert>
+          )}
         </CardContent>
       </Card>
 
@@ -427,9 +571,8 @@ function RunTab({ selectedProcess, selectedRun, runsData }) {
               autoHeight
               columnHeaderHeight={HEADER_HEIGHT}
               sx={COMPACT_GRID_SX}
-              initialState={{
-                columns: { columnVisibilityModel: HIDDEN_COLUMNS },
-              }}
+              columnVisibilityModel={columnVisibility}
+              onColumnVisibilityModelChange={setVisibilityOverrides}
             />
           </Box>
           <Box>
@@ -442,9 +585,8 @@ function RunTab({ selectedProcess, selectedRun, runsData }) {
               autoHeight
               columnHeaderHeight={HEADER_HEIGHT}
               sx={COMPACT_GRID_SX}
-              initialState={{
-                columns: { columnVisibilityModel: HIDDEN_COLUMNS },
-              }}
+              columnVisibilityModel={columnVisibility}
+              onColumnVisibilityModelChange={setVisibilityOverrides}
             />
           </Box>
         </>
