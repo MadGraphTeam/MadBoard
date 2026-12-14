@@ -16,6 +16,7 @@ import {
 } from "@mui/material";
 import { DataGrid } from "@mui/x-data-grid";
 import SystematicsCard from "./SystematicsCard";
+import RunTimesCard, { formatDuration } from "./RunTimesCard";
 import {
   formatWithError,
   formatSIPrefix,
@@ -122,14 +123,6 @@ function ClusterProgress({ cluster }) {
       </CardContent>
     </Card>
   );
-}
-
-function formatDuration(seconds) {
-  if (!Number.isFinite(seconds)) return null;
-  if (seconds < 60) return `${seconds.toFixed(1)} s`;
-  const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return `${minutes} min ${Math.round(seconds % 60)} s`;
-  return `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
 }
 
 /** One headline number of the run */
@@ -553,6 +546,11 @@ function RunTab({ selectedProcess, selectedRun, runsData }) {
       {runsData[selectedRun].systematics && (
         <SystematicsCard systematics={runsData[selectedRun].systematics} />
       )}
+
+      <RunTimesCard
+        runTimes={runsData[selectedRun].run_times}
+        jobCount={runsData[selectedRun].job_count}
+      />
 
       {runsData[selectedRun].cluster && (
         <ClusterProgress cluster={runsData[selectedRun].cluster} />
