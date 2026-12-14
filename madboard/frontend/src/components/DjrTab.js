@@ -12,6 +12,7 @@ import {
   Select,
   Stack,
   Typography,
+  useTheme,
 } from "@mui/material";
 import {
   Area,
@@ -28,7 +29,6 @@ import { formatAxisTick, RUN_COLORS } from "../utils/formatting";
 import ChartTooltip from "./ChartTooltip";
 
 const DJR_SUFFIX = "_djrs.dat";
-const TOTAL_COLOR = "#e0e0e0";
 
 /** Whether a run has differential jet rates from a shower of merged events */
 export function hasDjrFiles(runInfo) {
@@ -106,6 +106,9 @@ function forLogScale(points) {
 
 function DjrChart({ name, histograms }) {
   const [scale, setScale] = useState("log");
+  // the total is the curve that matters: drawn in the text color, it stands
+  // out against the jet samples in the light and the dark theme alike
+  const totalColor = useTheme().palette.text.primary;
 
   const series = useMemo(() => {
     const samples = histograms
@@ -125,13 +128,13 @@ function DjrChart({ name, histograms }) {
       result.push({
         key: "total",
         label: "Total",
-        color: TOTAL_COLOR,
+        color: totalColor,
         points: stepPoints(total, total.bands.merging),
         total: true,
       });
     }
     return result;
-  }, [histograms]);
+  }, [histograms, totalColor]);
 
   const hasMergingBand = series.some(
     (s) => s.total && s.points.some((point) => point.ySyst),
