@@ -441,13 +441,35 @@ function RunTab({ selectedProcess, selectedRun, runsData }) {
       ),
     };
   }, [selectedRun, runsData]);
-  // columns the user showed or hid in the column menu keep that choice
+  // columns the user showed or hid in the column menu keep that choice; all
+  // others follow the data of the run shown
   const [visibilityOverrides, setVisibilityOverrides] = useState({});
-  const columnVisibility = {
-    ...HIDDEN_COLUMNS,
-    progress: hasProgress,
-    invalidWeights: hasInvalidWeights,
-    ...visibilityOverrides,
+  const columnVisibility = useMemo(
+    () => ({
+      ...HIDDEN_COLUMNS,
+      progress: hasProgress,
+      invalidWeights: hasInvalidWeights,
+      ...visibilityOverrides,
+    }),
+    [hasProgress, hasInvalidWeights, visibilityOverrides],
+  );
+  // the grid hands over its whole model: keep only what the user changed in
+  // it, or the defaults computed from this run would stick to every other run
+  const handleVisibilityChange = (model) => {
+    const fields = new Set([
+      ...Object.keys(model),
+      ...Object.keys(columnVisibility),
+    ]);
+    const changed = {};
+    fields.forEach((field) => {
+      const visible = model[field] ?? true;
+      if (visible !== (columnVisibility[field] ?? true)) {
+        changed[field] = visible;
+      }
+    });
+    if (Object.keys(changed).length > 0) {
+      setVisibilityOverrides((previous) => ({ ...previous, ...changed }));
+    }
   };
   subprocessesColumns.push(...HEALTH_COLUMNS);
 
@@ -570,7 +592,7 @@ function RunTab({ selectedProcess, selectedRun, runsData }) {
               columnHeaderHeight={HEADER_HEIGHT}
               sx={COMPACT_GRID_SX}
               columnVisibilityModel={columnVisibility}
-              onColumnVisibilityModelChange={setVisibilityOverrides}
+              onColumnVisibilityModelChange={handleVisibilityChange}
             />
           </Box>
           <Box>
@@ -584,7 +606,7 @@ function RunTab({ selectedProcess, selectedRun, runsData }) {
               columnHeaderHeight={HEADER_HEIGHT}
               sx={COMPACT_GRID_SX}
               columnVisibilityModel={columnVisibility}
-              onColumnVisibilityModelChange={setVisibilityOverrides}
+              onColumnVisibilityModelChange={handleVisibilityChange}
             />
           </Box>
         </>
