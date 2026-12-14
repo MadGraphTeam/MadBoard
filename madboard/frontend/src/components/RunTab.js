@@ -5,7 +5,11 @@ import {
   CardContent,
   Chip,
   CircularProgress,
+  LinearProgress,
   Stack,
+  Step,
+  StepLabel,
+  Stepper,
   Tooltip,
   Typography,
 } from "@mui/material";
@@ -35,6 +39,88 @@ const STATUS_COLORS = {
   failed: "error",
   error: "error",
 };
+
+/** Chip color of a status; every stage still under way counts as running */
+function statusColor(status) {
+  if (STATUS_COLORS[status]) return STATUS_COLORS[status];
+  if (status === "unknown") return "default";
+  return "warning";
+}
+
+// The stages of a cluster run in the order MadGraph7 goes through them
+const CLUSTER_STAGES = [
+  { key: "train", label: "Train" },
+  { key: "merge", label: "Merge gridpacks" },
+  { key: "deploy", label: "Generate" },
+  { key: "combine", label: "Combine" },
+];
+
+const CLUSTER_PASS_LABELS = {
+  train: "Training jobs",
+  deploy: "Generation jobs",
+};
+
+/** One labelled progress bar */
+function ProgressRow({ label, value, total, detail }) {
+  const fraction = total > 0 ? Math.min(value / total, 1) : 0;
+  return (
+    <Box>
+      <Stack direction="row" justifyContent="space-between">
+        <Typography variant="body2">{label}</Typography>
+        <Typography variant="body2" color="text.secondary">
+          {detail}
+        </Typography>
+      </Stack>
+      <LinearProgress
+        variant="determinate"
+        value={fraction * 100}
+        sx={{ height: 6, borderRadius: 3, mt: 0.5 }}
+      />
+    </Box>
+  );
+}
+
+/** Where a cluster run stands: its stage and the jobs of each pass */
+function ClusterProgress({ cluster }) {
+  const stageIndex = CLUSTER_STAGES.findIndex(
+    (stage) => stage.key === cluster.stage,
+  );
+  const activeStep =
+    cluster.stage === "done" ? CLUSTER_STAGES.length : Math.max(stageIndex, 0);
+  return (
+    <Card>
+      <CardContent>
+        <Typography variant="h6" sx={{ mb: 2 }}>
+          Cluster run
+        </Typography>
+        <Stepper activeStep={activeStep} alternativeLabel sx={{ mb: 3 }}>
+          {CLUSTER_STAGES.map((stage) => (
+            <Step key={stage.key}>
+              <StepLabel>{stage.label}</StepLabel>
+            </Step>
+          ))}
+        </Stepper>
+        <Stack spacing={2}>
+          {Object.keys(CLUSTER_PASS_LABELS)
+            .map((name) => [name, (cluster.jobs || {})[name] || []])
+            .filter(([, jobs]) => jobs.length > 0)
+            .map(([name, jobs]) => {
+              const done = jobs.filter((job) => job.done).length;
+              return (
+                <ProgressRow
+                  key={name}
+                  label={CLUSTER_PASS_LABELS[name]}
+                  value={done}
+                  total={jobs.length}
+                  detail={`${done} / ${jobs.length} done`}
+                />
+              );
+            })}
+        </Stack>
+      </CardContent>
+    </Card>
+  );
+}
 
 function formatDuration(seconds) {
   if (!Number.isFinite(seconds)) return null;
@@ -276,7 +362,7 @@ function RunTab({ selectedProcess, selectedRun, runsData }) {
             <Chip
               label={summary.status}
               size="small"
-              color={STATUS_COLORS[summary.status] || "default"}
+              color={statusColor(summary.status)}
             />
             <Typography variant="body2" color="text.secondary">
               {selectedProcess}
@@ -319,32 +405,45 @@ function RunTab({ selectedProcess, selectedRun, runsData }) {
         </CardContent>
       </Card>
 
-      <Box>
-        <Typography variant="h6" sx={{ mb: 2 }}>
-          Subprocesses
-        </Typography>
-        <DataGrid
-          rows={subprocessesRows}
-          columns={withHeaderTooltips(subprocessesColumns)}
-          autoHeight
-          columnHeaderHeight={HEADER_HEIGHT}
-          sx={COMPACT_GRID_SX}
-          initialState={{ columns: { columnVisibilityModel: HIDDEN_COLUMNS } }}
-        />
-      </Box>
-      <Box>
-        <Typography variant="h6" sx={{ mb: 2 }}>
-          Channels
-        </Typography>
-        <DataGrid
-          rows={channelsRows}
-          columns={withHeaderTooltips(channelsColumns)}
-          autoHeight
-          columnHeaderHeight={HEADER_HEIGHT}
-          sx={COMPACT_GRID_SX}
-          initialState={{ columns: { columnVisibilityModel: HIDDEN_COLUMNS } }}
-        />
-      </Box>
+      {runsData[selectedRun].cluster && (
+        <ClusterProgress cluster={runsData[selectedRun].cluster} />
+      )}
+
+      {/* a cluster run only has channels once its jobs are combined */}
+      {(channelsRows.length > 0 || !runsData[selectedRun].cluster) && (
+        <>
+          <Box>
+            <Typography variant="h6" sx={{ mb: 2 }}>
+              Subprocesses
+            </Typography>
+            <DataGrid
+              rows={subprocessesRows}
+              columns={withHeaderTooltips(subprocessesColumns)}
+              autoHeight
+              columnHeaderHeight={HEADER_HEIGHT}
+              sx={COMPACT_GRID_SX}
+              initialState={{
+                columns: { columnVisibilityModel: HIDDEN_COLUMNS },
+              }}
+            />
+          </Box>
+          <Box>
+            <Typography variant="h6" sx={{ mb: 2 }}>
+              Channels
+            </Typography>
+            <DataGrid
+              rows={channelsRows}
+              columns={withHeaderTooltips(channelsColumns)}
+              autoHeight
+              columnHeaderHeight={HEADER_HEIGHT}
+              sx={COMPACT_GRID_SX}
+              initialState={{
+                columns: { columnVisibilityModel: HIDDEN_COLUMNS },
+              }}
+            />
+          </Box>
+        </>
+      )}
     </Box>
   );
 }

@@ -420,6 +420,76 @@ def stringify_big_ints(value):
     return value
 
 
+def read_json_file(path):
+    """Contents of a json file, or None if it is missing or not complete yet
+    (not every writer replaces its file atomically)."""
+    try:
+        with open(path, "r") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+# The passes of a cluster run, as MadGraph7 names their job directories
+CLUSTER_PASSES = ("train", "deploy")
+
+
+def read_cluster_info(run_dir):
+    """Status of a cluster run that has not combined its jobs yet, put
+    together from the state of the run and the info.json of each job."""
+    state = read_json_file(os.path.join(run_dir, "cluster", "state.json"))
+    if not isinstance(state, dict) or "stage" not in state:
+        return None
+    stage = state["stage"]
+    jobs = {}
+    count_unweighted = 0
+    count_target = 0
+    for name in CLUSTER_PASSES:
+        jobs[name] = []
+        for job in state.get(f"{name}_jobs", []):
+            job_dir = os.path.join(run_dir, "cluster", name, "job_%03d" % job["index"])
+            job_info = read_json_file(os.path.join(job_dir, "info.json")) or {}
+            process = job_info.get("process") or {}
+            done = os.path.exists(os.path.join(job_dir, "done"))
+            entry = {
+                "index": job["index"],
+                "done": done,
+                "status": job_info.get("status", "done" if done else "pending"),
+            }
+            for key in ("count_unweighted", "count_target"):
+                if isinstance(process.get(key), (int, float)):
+                    entry[key] = process[key]
+            # a generation job knows its share of the events from the start
+            if isinstance(job.get("events"), int):
+                entry["count_target"] = job["events"]
+            jobs[name].append(entry)
+            if name == "deploy":
+                count_unweighted += entry.get("count_unweighted", 0)
+                count_target += entry.get("count_target", 0)
+    info = {
+        "status": "done" if stage == "done" else f"cluster: {stage}",
+        "cluster": {"stage": stage, "jobs": jobs},
+    }
+    if "seed" in state:
+        info["seed"] = state["seed"]
+    if count_target > 0:
+        info["process"] = {
+            "count_unweighted": count_unweighted,
+            "count_target": count_target,
+        }
+    return info
+
+
+def read_run_info(run_dir):
+    """The info.json of a run, or what a cluster run knows before it writes
+    one: its jobs only add up to info.json once they are all done. None if
+    there is neither."""
+    info = read_json_file(os.path.join(run_dir, "info.json"))
+    if isinstance(info, dict):
+        return info
+    return read_cluster_info(run_dir)
+
+
 @api_bp.route("/processes/<process_name>/runs", methods=["GET"])
 def get_runs(process_name):
     """Get list of runs for a specific process."""
@@ -432,12 +502,7 @@ def get_runs(process_name):
         return {"error": "Events directory not found"}, 404
     for run_dir in os.scandir(events_dir):
         if run_dir.is_dir():
-            info_file = os.path.join(run_dir, "info.json")
-            if os.path.isfile(info_file):
-                with open(info_file, "r") as f:
-                    info = json.load(f)
-            else:
-                info = {"status": "unknown"}
+            info = read_run_info(run_dir.path) or {"status": "unknown"}
             files = [
                 file_entry.name
                 for file_entry in os.scandir(run_dir)
@@ -478,14 +543,15 @@ def get_run_info(process_name, run_name):
     run_dir = os.path.join(process_dir, "Events", run_name)
     if not os.path.isdir(run_dir):
         return {"error": "Run not found"}, 404
-    info_file = os.path.join(run_dir, "info.json")
-    if not os.path.isfile(info_file):
+    info = read_run_info(run_dir)
+    if info is None:
+        if os.path.isfile(os.path.join(run_dir, "info.json")):
+            # caught while it is being written: the next poll reads it
+            return {"error": "info.json is being written"}, 503
         return {"status": "unknown"}, 200
     files = [
         file_entry.name for file_entry in os.scandir(run_dir) if file_entry.is_file()
     ]
-    with open(info_file, "r") as f:
-        info = json.load(f)
     return {**stringify_big_ints(info), "files": files}, 200
 
 
