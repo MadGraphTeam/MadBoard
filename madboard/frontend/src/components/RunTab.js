@@ -6,6 +6,7 @@ import {
   Chip,
   CircularProgress,
   Stack,
+  Tooltip,
   Typography,
 } from "@mui/material";
 import { DataGrid } from "@mui/x-data-grid";
@@ -179,7 +180,10 @@ function RunTab({ selectedProcess, selectedRun, runsData }) {
           ? formatRSD(process.rel_std_dev)
           : "—",
       runTime: wallTime > 0 ? formatDuration(wallTime) : null,
-      seed: data.seed != null ? String(data.seed) : null,
+      seeds:
+        data.seed == null
+          ? []
+          : (Array.isArray(data.seed) ? data.seed : [data.seed]).map(String),
     };
   }, [selectedRun, runsData]);
 
@@ -297,7 +301,20 @@ function RunTab({ selectedProcess, selectedRun, runsData }) {
             {summary.runTime && (
               <SummaryItem label="Run time" value={summary.runTime} />
             )}
-            {summary.seed && <SummaryItem label="Seed" value={summary.seed} />}
+            {summary.seeds.length === 1 && (
+              <SummaryItem label="Seed" value={summary.seeds[0]} />
+            )}
+            {summary.seeds.length > 1 && (
+              // a run combined from cluster jobs has one seed per job
+              <Tooltip title={summary.seeds.join(", ")}>
+                <Box>
+                  <SummaryItem
+                    label="Seeds"
+                    value={`${summary.seeds.length} jobs`}
+                  />
+                </Box>
+              </Tooltip>
+            )}
           </Box>
         </CardContent>
       </Card>

@@ -404,18 +404,20 @@ def update_card(process_name, card_name):
 MAX_EXACT_INT = 2**53 - 1
 
 
-def stringify_big_ints(info):
-    """Return info with integers too large for a JS number turned into text."""
-    return {
-        key: (
-            str(value)
-            if isinstance(value, int)
-            and not isinstance(value, bool)
-            and abs(value) > MAX_EXACT_INT
-            else value
-        )
-        for key, value in info.items()
-    }
+def stringify_big_ints(value):
+    """Return value with integers too large for a JS number turned into text,
+    at any depth: a run combined from cluster jobs lists the seed of each."""
+    if isinstance(value, dict):
+        return {key: stringify_big_ints(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [stringify_big_ints(item) for item in value]
+    if (
+        isinstance(value, int)
+        and not isinstance(value, bool)
+        and abs(value) > MAX_EXACT_INT
+    ):
+        return str(value)
+    return value
 
 
 @api_bp.route("/processes/<process_name>/runs", methods=["GET"])
