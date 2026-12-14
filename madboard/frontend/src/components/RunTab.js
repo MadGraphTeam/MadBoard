@@ -14,6 +14,7 @@ import {
   Typography,
 } from "@mui/material";
 import { DataGrid } from "@mui/x-data-grid";
+import SystematicsCard from "./SystematicsCard";
 import {
   formatWithError,
   formatSIPrefix,
@@ -404,6 +405,10 @@ function RunTab({ selectedProcess, selectedRun, runsData }) {
           </Box>
         </CardContent>
       </Card>
+
+      {runsData[selectedRun].systematics && (
+        <SystematicsCard systematics={runsData[selectedRun].systematics} />
+      )}
 
       {runsData[selectedRun].cluster && (
         <ClusterProgress cluster={runsData[selectedRun].cluster} />
