@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess as _subprocess
 import threading as _threading
+import time
 import uuid as _uuid
 
 from flask import (
@@ -434,43 +435,146 @@ def read_json_file(path):
 # The passes of a cluster run, as MadGraph7 names their job directories
 CLUSTER_PASSES = ("train", "deploy")
 
+# A job writes its info.json as "done" when its process ends, and its done
+# file right after when it succeeded: without a done file for this long, the
+# job has failed
+FAILED_JOB_GRACE_SEC = 60
+
+# What a cluster run needs of the info.json of each of its jobs, keyed by path
+# and kept while the file is unchanged: a job's info.json holds megabytes of
+# channels and histograms, read again on every poll otherwise
+_job_summaries = {}
+_job_summaries_lock = _threading.Lock()
+
+
+def read_job_summary(path):
+    """Status and event counts of a cluster job's info.json, with the time it
+    was last written, or None while the job has not written it."""
+    try:
+        stat = os.stat(path)
+    except OSError:
+        return None
+    key = (stat.st_mtime_ns, stat.st_size)
+    with _job_summaries_lock:
+        cached = _job_summaries.get(path)
+    if cached and cached[0] == key:
+        return cached[1]
+    info = read_json_file(path)
+    if not isinstance(info, dict):
+        return None
+    process = info.get("process") or {}
+    summary = {"status": info.get("status"), "mtime": stat.st_mtime}
+    for count in ("count_unweighted", "count_target"):
+        if isinstance(process.get(count), (int, float)):
+            summary[count] = process[count]
+    with _job_summaries_lock:
+        _job_summaries[path] = (key, summary)
+    return summary
+
+
+def latest_mtime(paths):
+    """The time the most recently changed of paths was written, or None."""
+    times = []
+    for path in paths:
+        try:
+            times.append(os.stat(path).st_mtime)
+        except OSError:
+            pass
+    return max(times) if times else None
+
+
+def cluster_job_state(job_dir, now):
+    """The state of one cluster job, from the files in its directory: done,
+    failed (it ended without its done file), running or waiting (nothing
+    written yet, e.g. still queued), with what its info.json says."""
+    if os.path.exists(os.path.join(job_dir, "done")):
+        state = "done"
+    else:
+        state = None
+    summary = read_job_summary(os.path.join(job_dir, "info.json")) or {}
+    if state is None:
+        if (
+            summary.get("status") == "done"
+            and now - summary["mtime"] > FAILED_JOB_GRACE_SEC
+        ):
+            state = "failed"
+        elif summary or os.path.exists(os.path.join(job_dir, "log")):
+            state = "running"
+        else:
+            state = "waiting"
+    return state, summary
+
 
 def read_cluster_info(run_dir):
-    """Status of a cluster run that has not combined its jobs yet, put
-    together from the state of the run and the info.json of each job."""
-    state = read_json_file(os.path.join(run_dir, "cluster", "state.json"))
+    """Status of a cluster run that has not combined its jobs (yet), put
+    together from the state of the run and the files of each job."""
+    cluster_dir = os.path.join(run_dir, "cluster")
+    state = read_json_file(os.path.join(cluster_dir, "state.json"))
     if not isinstance(state, dict) or "stage" not in state:
         return None
     stage = state["stage"]
+    now = time.time()
+    # a run that combines its jobs writes info.json before its stage is done,
+    # so a done run without one only made the merged gridpack
+    gridpack_only = stage == "done"
     jobs = {}
+    activity = [os.path.join(cluster_dir, "state.json")]
     count_unweighted = 0
     count_target = 0
     for name in CLUSTER_PASSES:
         jobs[name] = []
+        if gridpack_only and name == "deploy":
+            continue
         for job in state.get(f"{name}_jobs", []):
-            job_dir = os.path.join(run_dir, "cluster", name, "job_%03d" % job["index"])
-            job_info = read_json_file(os.path.join(job_dir, "info.json")) or {}
-            process = job_info.get("process") or {}
-            done = os.path.exists(os.path.join(job_dir, "done"))
+            job_dir = os.path.join(cluster_dir, name, "job_%03d" % job["index"])
+            job_state, summary = cluster_job_state(job_dir, now)
             entry = {
                 "index": job["index"],
-                "done": done,
-                "status": job_info.get("status", "done" if done else "pending"),
+                "state": job_state,
+                "status": summary.get("status"),
             }
-            for key in ("count_unweighted", "count_target"):
-                if isinstance(process.get(key), (int, float)):
-                    entry[key] = process[key]
+            for count in ("count_unweighted", "count_target"):
+                if count in summary:
+                    entry[count] = summary[count]
             # a generation job knows its share of the events from the start
             if isinstance(job.get("events"), int):
                 entry["count_target"] = job["events"]
             jobs[name].append(entry)
+            activity += [
+                os.path.join(job_dir, "info.json"),
+                os.path.join(job_dir, "log"),
+            ]
             if name == "deploy":
                 count_unweighted += entry.get("count_unweighted", 0)
                 count_target += entry.get("count_target", 0)
+
+    # MadGraph7 waits for all jobs of a pass and stops the run if one of them
+    # did not finish: then nothing is left waiting or running
+    failed = False
+    if stage in CLUSTER_PASSES:
+        states = [job["state"] for job in jobs[stage]]
+        failed = "failed" in states and not ("running" in states or "waiting" in states)
+
+    if gridpack_only:
+        status = "done"
+    elif failed:
+        status = "cluster: failed"
+    else:
+        status = f"cluster: {stage}"
     info = {
-        "status": "done" if stage == "done" else f"cluster: {stage}",
-        "cluster": {"stage": stage, "jobs": jobs},
+        "status": status,
+        "cluster": {
+            "stage": stage,
+            "jobs": jobs,
+            "failed": failed,
+            "gridpack_only": gridpack_only,
+            "last_activity": latest_mtime(activity),
+        },
     }
+    if gridpack_only:
+        for name in ("gridpack", "gridpack.tar.gz"):
+            if os.path.exists(os.path.join(run_dir, name)):
+                info["cluster"]["gridpack"] = name
     if "seed" in state:
         info["seed"] = state["seed"]
     if count_target > 0:

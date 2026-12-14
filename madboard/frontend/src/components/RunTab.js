@@ -47,10 +47,12 @@ const STATUS_COLORS = {
 function statusColor(status) {
   if (STATUS_COLORS[status]) return STATUS_COLORS[status];
   if (status === "unknown") return "default";
+  if (status.endsWith("failed")) return "error";
   return "warning";
 }
 
-// The stages of a cluster run in the order MadGraph7 goes through them
+// The stages of a cluster run in the order MadGraph7 goes through them; a run
+// that only makes the merged gridpack stops after the second
 const CLUSTER_STAGES = [
   { key: "train", label: "Train" },
   { key: "merge", label: "Merge gridpacks" },
@@ -63,8 +65,11 @@ const CLUSTER_PASS_LABELS = {
   deploy: "Generation jobs",
 };
 
+// The states of a cluster job in the order they are listed
+const JOB_STATES = ["done", "running", "waiting", "failed"];
+
 /** One labelled progress bar */
-function ProgressRow({ label, value, total, detail }) {
+function ProgressRow({ label, value, total, detail, color = "primary" }) {
   const fraction = total > 0 ? Math.min(value / total, 1) : 0;
   return (
     <Box>
@@ -77,48 +82,108 @@ function ProgressRow({ label, value, total, detail }) {
       <LinearProgress
         variant="determinate"
         value={fraction * 100}
+        color={color}
         sx={{ height: 6, borderRadius: 3, mt: 0.5 }}
       />
     </Box>
   );
 }
 
+/** How long ago a time given in seconds since the epoch was */
+function formatAgo(epochSeconds) {
+  const seconds = Math.max(Date.now() / 1000 - epochSeconds, 0);
+  if (seconds < 60) return "less than a minute ago";
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes} min ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 48) return `${hours} h ago`;
+  return `${Math.floor(hours / 24)} days ago`;
+}
+
 /** Where a cluster run stands: its stage and the jobs of each pass */
-function ClusterProgress({ cluster }) {
-  const stageIndex = CLUSTER_STAGES.findIndex(
-    (stage) => stage.key === cluster.stage,
-  );
+function ClusterProgress({ cluster, runName }) {
+  const stages = cluster.gridpack_only
+    ? CLUSTER_STAGES.slice(0, 2)
+    : CLUSTER_STAGES;
+  const stageIndex = stages.findIndex((stage) => stage.key === cluster.stage);
   const activeStep =
-    cluster.stage === "done" ? CLUSTER_STAGES.length : Math.max(stageIndex, 0);
+    cluster.stage === "done" ? stages.length : Math.max(stageIndex, 0);
+  const passes = Object.keys(CLUSTER_PASS_LABELS)
+    .map((name) => [name, (cluster.jobs || {})[name] || []])
+    .filter(([, jobs]) => jobs.length > 0);
   return (
     <Card>
       <CardContent>
         <Typography variant="h6" sx={{ mb: 2 }}>
-          Cluster run
+          {cluster.gridpack_only
+            ? "Cluster run (gridpack only)"
+            : "Cluster run"}
         </Typography>
         <Stepper activeStep={activeStep} alternativeLabel sx={{ mb: 3 }}>
-          {CLUSTER_STAGES.map((stage) => (
+          {stages.map((stage) => (
             <Step key={stage.key}>
-              <StepLabel>{stage.label}</StepLabel>
+              <StepLabel error={cluster.failed && stage.key === cluster.stage}>
+                {stage.label}
+              </StepLabel>
             </Step>
           ))}
         </Stepper>
         <Stack spacing={2}>
-          {Object.keys(CLUSTER_PASS_LABELS)
-            .map((name) => [name, (cluster.jobs || {})[name] || []])
-            .filter(([, jobs]) => jobs.length > 0)
-            .map(([name, jobs]) => {
-              const done = jobs.filter((job) => job.done).length;
-              return (
-                <ProgressRow
-                  key={name}
-                  label={CLUSTER_PASS_LABELS[name]}
-                  value={done}
-                  total={jobs.length}
-                  detail={`${done} / ${jobs.length} done`}
-                />
-              );
-            })}
+          {passes.map(([name, jobs]) => {
+            const counts = Object.fromEntries(
+              JOB_STATES.map((state) => [
+                state,
+                jobs.filter((job) => job.state === state).length,
+              ]),
+            );
+            const detail = JOB_STATES.filter((state) => counts[state] > 0)
+              .map((state) => `${counts[state]} ${state}`)
+              .join(" · ");
+            return (
+              <ProgressRow
+                key={name}
+                label={`${CLUSTER_PASS_LABELS[name]} (${jobs.length})`}
+                value={counts.done}
+                total={jobs.length}
+                detail={detail}
+                color={counts.failed > 0 ? "error" : "primary"}
+              />
+            );
+          })}
+          {passes.map(([name, jobs]) => {
+            const failed = jobs.filter((job) => job.state === "failed");
+            if (failed.length === 0) return null;
+            const first = `Events/${runName}/cluster/${name}/job_${String(
+              failed[0].index,
+            ).padStart(3, "0")}/log`;
+            return (
+              <Alert key={`failed_${name}`} severity="error">
+                {failed.length === 1 ? "Job" : "Jobs"}{" "}
+                {failed.map((job) => job.index).join(", ")} of the{" "}
+                {CLUSTER_PASS_LABELS[name].toLowerCase()} ended without
+                finishing
+                {cluster.failed
+                  ? ", which stopped the run. Running it again continues it."
+                  : "."}{" "}
+                See {first}.
+              </Alert>
+            );
+          })}
+          {cluster.gridpack_only && (
+            <Alert severity="info">
+              This run only made the merged gridpack
+              {cluster.gridpack
+                ? `: Events/${runName}/${cluster.gridpack}`
+                : ""}
+              .
+            </Alert>
+          )}
+          {cluster.stage !== "done" && cluster.last_activity && (
+            <Typography variant="body2" color="text.secondary">
+              Last change in the cluster directory{" "}
+              {formatAgo(cluster.last_activity)}
+            </Typography>
+          )}
         </Stack>
       </CardContent>
     </Card>
@@ -575,7 +640,10 @@ function RunTab({ selectedProcess, selectedRun, runsData }) {
       />
 
       {runsData[selectedRun].cluster && (
-        <ClusterProgress cluster={runsData[selectedRun].cluster} />
+        <ClusterProgress
+          cluster={runsData[selectedRun].cluster}
+          runName={selectedRun}
+        />
       )}
 
       {/* a cluster run only has channels once its jobs are combined */}
